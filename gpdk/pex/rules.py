@@ -11,8 +11,8 @@ GDS layers and stack heights come from ``gpdk.layer_map.LAYER`` and
 ``gpdk.layer_stack.LAYER_STACK`` so the rules never drift from the PDK.
 gpdk is generic, so there is no foundry parasitics data:
 
-- metal / poly sheet resistance: gpdk's own ``gpdk.cells.resistor.SHEET_RESISTANCE``
-- via / contact resistance and capacitances: gf180mcuD template values, mapped by
+- poly / metal sheet resistance, via / contact resistance, capacitances and the capacitance
+  fitting factors: the gf180mcu ``DEFAULT_PEX_RULES_CONFIG`` values, mapped by
   ``GF180_TEMPLATE_LAYER`` (M1 -> Metal1, M2 -> Metal2, M3 -> Metal3, POLY -> Poly2,
   HEATER -> Metal1 (same height), NPP / PPP -> COMP)
 - layers / pairs with no gf180 counterpart (heater / MIM / doped-slab sheet R, MIM and
@@ -35,6 +35,7 @@ from itertools import combinations
 from typing import NamedTuple
 
 from gfpex.gfpex import (
+    CapacitanceFittingFactors,
     CapacitanceInfo,
     ComputedLayerInfo,
     ComputedLayerKind,
@@ -62,7 +63,6 @@ from gfpex.gfpex import (
     ViaResistance,
 )
 
-from gpdk.cells.resistor import SHEET_RESISTANCE
 from gpdk.layer_map import LAYER
 from gpdk.layer_stack import DOPING, LAYER_STACK, LayerStackParameters
 
@@ -106,6 +106,8 @@ GF180_TEMPLATE_LAYER = {
     "NPP": "COMP",
     "PPP": "COMP",
 }
+# sheet resistance (mΩ/sq): Poly2, Metal1 ... Metal3 (gf180mcuD.py:838-844)
+GF180_SHEET_RESISTANCE = {"POLY": 7300, "M1": 90, "M2": 90, "M3": 90}
 # contact resistance (mΩ/contact): M1-Nplus, M1-Pplus, M1-Poly (gf180mcuD.py:849-855)
 GF180_CONTACT_RESISTANCE = {"NPP": 6300, "PPP": 5200, "POLY": 5900}
 # via resistance (mΩ/via): Via1 ... Via5 (gf180mcuD.py:860-864)
@@ -154,6 +156,48 @@ GF180_SIDEOVERLAP_CAPACITANCE = {
     ("Metal3", "Metal2"): 49.011,
     ("Metal2", "Metal3"): 36.626,
 }
+# FasterCap-fitted capacitance factors (gf180mcu gf180mcu/pex/rules.py, `ci.fitting_factors`)
+GF180_FITTING_FACTORS = dict(
+    sidewall_scaling_factor=0.973231,
+    sidewall_fringing_exponent=1.06386,
+    fringe_shielding_factor=3.19661,
+    substrate_fringe_shielding_factor=3.91908,
+    sidewall_total_factor=0.998901,
+    sidewall_total_exponent=0.810027,
+    sidewall_shielded_factor=-4.99999,
+    sidewall_shielded_exponent=0.950606,
+    sidewall_offset=-0.148786,
+    overlap_total_factor=1.16331,
+    overlap_total_exponent=0.932547,
+    overlap_shielded_factor=4.32467,
+    overlap_shielded_exponent=0.553485,
+    overlap_offset=0.00535719,
+    halo_total_factor=0.254494,
+    halo_total_exponent=1.41874,
+    halo_shielded_factor=0.355409,
+    halo_shielded_exponent=1.32313,
+    halo_offset=0.757798,
+    halo_length_total_factor=1.46887,
+    halo_length_total_exponent=1.18906,
+    halo_length_shielded_factor=1.47858,
+    halo_length_shielded_exponent=1.17835,
+    halo_length_offset=-0.0712358,
+    substrate_overlap_total_factor=0.962786,
+    substrate_overlap_total_exponent=0.669273,
+    substrate_overlap_shielded_factor=1.76135,
+    substrate_overlap_shielded_exponent=0.960142,
+    substrate_overlap_offset=-0.0282792,
+    substrate_halo_total_factor=0.707352,
+    substrate_halo_total_exponent=0.766878,
+    substrate_halo_shielded_factor=0.575025,
+    substrate_halo_shielded_exponent=0.800372,
+    substrate_halo_offset=-0.0343171,
+    substrate_halo_length_total_factor=0.857299,
+    substrate_halo_length_total_exponent=0.947619,
+    substrate_halo_length_shielded_factor=0.686339,
+    substrate_halo_length_shielded_exponent=0.963662,
+    substrate_halo_length_offset=-0.0138621,
+)
 
 # Estimates, only where gf180 has no counterpart (feed DERIVED values below).
 TIN_RESISTIVITY_OHM_M = (
@@ -407,12 +451,9 @@ def _build_parasitics(tech: Techfile) -> None:
     resistance = tech.process_parasitics.resistance
     capacitance = tech.process_parasitics.capacitance
 
-    # sheet resistance (mΩ/sq): gpdk SHEET_RESISTANCE (Ω/sq), estimates where missing
+    # sheet resistance (mΩ/sq): gf180 Poly2 / Metal1..3, estimates where missing
     sheet_resistance_milliohm = {
-        "POLY": SHEET_RESISTANCE["npolyf_s"] * OHM_TO_MILLIOHM,
-        "M1": SHEET_RESISTANCE["M1"] * OHM_TO_MILLIOHM,
-        "M2": SHEET_RESISTANCE["M2"] * OHM_TO_MILLIOHM,
-        "M3": SHEET_RESISTANCE["M3"] * OHM_TO_MILLIOHM,
+        **GF180_SHEET_RESISTANCE,
         "HEATER": _get_tin_sheet_resistance_milliohm("HEATER"),  # DERIVED Rs = ρ/t
         "MIM": _get_tin_sheet_resistance_milliohm("MIM"),  # DERIVED Rs = ρ/t
         "NPP": _get_doped_slab_sheet_resistance_milliohm("NPP"),  # DERIVED Rs = ρ/t
@@ -507,6 +548,8 @@ def _build_parasitics(tech: Techfile) -> None:
                 layer_name=conductor.name, capacitance=coefficient, offset=offset
             )
         )
+
+    capacitance.fitting_factors = CapacitanceFittingFactors(**GF180_FITTING_FACTORS)
 
 
 def _build() -> Techfile:
