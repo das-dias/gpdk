@@ -197,10 +197,17 @@ required-environments = [
   "sys_platform == 'linux' and platform_machine == 'x86_64'"
 ]
 
+[[tool.uv.index]]
+# GDSFactory+ private registry. Credentials come from the environment:
+# UV_INDEX_GFP_PRIVATE_USERNAME=user, UV_INDEX_GFP_PRIVATE_PASSWORD=<GF+ API key>.
+name = "gfp-private"
+url = "https://api.gdsfactory.com/api/portal/v1/packages/pypi/01660aaf-92f9-42a7-bd2d-0df7de79ce8b/simple"
+explicit = true
+
 [tool.uv.sources]
-gflvs = { git = "https://github.com/doplaydo/gflvs.git", branch = "main" }
-gfpex = { git = "https://github.com/doplaydo/gf-pex.git", branch = "main" }
-oxymorph = { git = "https://github.com/gdsfactory/oxymorph", branch = "main" }
+gflvs = { index = "gfp-private" }
+gfpex = { index = "gfp-private" }
+oxymorph = { index = "gfp-private" }
 circulax = { git = "https://github.com/gdsfactory/circulax", branch = "development" }
 # rev (not branch) must match gflvs's own kfnetlist source, or uv sees two URLs
 kfnetlist = { git = "https://github.com/gdsfactory/kfnetlist.git", rev = "main" }
@@ -209,3 +216,7 @@ kfnetlist = { git = "https://github.com/gdsfactory/kfnetlist.git", rev = "main" 
 # Admit only the published gsim 0.10.0 artifacts during the global cooldown.
 # Remove this override after 2026-11-20 21:04:12 UTC.
 gsim = "2026-11-13T21:04:12Z"
+# The GDSFactory+ registry publishes no upload dates, so the cooldown would drop these.
+gflvs = false
+gfpex = false
+oxymorph = false
