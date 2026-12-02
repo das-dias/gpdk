@@ -17,6 +17,7 @@ import gdstk  # noqa: E402
 from kfnetlist import morphnet  # noqa: E402
 
 from gpdk import PDK, cells  # noqa: E402
+from gpdk.lvs import rules  # noqa: E402
 from gpdk.lvs.rules import DEFAULT_LVS_CONFIG  # noqa: E402
 
 CORPUS = Path(__file__).parent / "lvs_corpus"
@@ -260,3 +261,29 @@ def test_default_config_extracts_the_tutorial_transistors(
         t for t in DEFAULT_LVS_CONFIG.device_templates if t.device_name == device
     ]
     assert template.properties["lvs_equivalent_terminals"] == "drain,source"
+
+
+def test_neighbouring_transistors_extract_as_two_devices(tmp_path) -> None:
+    """Two transistors 0.4 um apart extract as two devices: their reach never merges them."""
+    from gflvs.gflvs_refactor import ElectricalDeviceExtractionPolicy
+
+    PDK.activate()
+    top = gf.Component()
+    first = top.add_ref(cells.nch(l_gate=0.28, w_gate=0.56, grw=0))
+    second = top.add_ref(cells.nch(l_gate=0.28, w_gate=0.56, grw=0))
+    second.dmovex(first.dxsize + 0.4)
+    library = gdstk.read_gds(top.write_gds(tmp_path / "two.gds"))
+    (cell,) = [c for c in library.top_level() if c.name != "$$$CONTEXT_INFO$$$"]
+    cell.flatten()
+    config = rules.DEFAULT_LVS_CONFIG
+    results = ElectricalDeviceExtractionPolicy().execute(
+        cell,
+        [
+            t
+            for t in config.device_templates
+            if t.device_name not in rules.PCELL_GENERATORS
+        ],
+        config.electrical_device_extraction_config,
+    )
+    class_names = [r.unwrap().class_name for r in results if r.is_ok()]
+    assert class_names.count("nch") == 2, class_names
