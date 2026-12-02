@@ -136,7 +136,6 @@ PCELL_GENERATORS: dict[str, Callable[..., gdstk.Cell]] = {
 
 PAD_TEMPLATE = DeviceTemplate(
     device_name="pad",
-    device_class_name="pad",
     device_terminal_template=[
         DeviceTerminalTemplate(
             terminal_name="e1",
@@ -149,7 +148,6 @@ PAD_TEMPLATE = DeviceTemplate(
 )
 COUPLER_TEMPLATE = DeviceTemplate(
     device_name="coupler",
-    device_class_name="coupler",
     device_parameter_template=[
         DeviceParameterTemplate(name="gap", param_bound_min=0.1, param_bound_max=1.0),
         DeviceParameterTemplate(
@@ -159,7 +157,6 @@ COUPLER_TEMPLATE = DeviceTemplate(
 )
 MMI1X2_TEMPLATE = DeviceTemplate(
     device_name="mmi1x2",
-    device_class_name="mmi1x2",
     device_parameter_template=[
         DeviceParameterTemplate(
             name="length_mmi", param_bound_min=2.0, param_bound_max=20.0
