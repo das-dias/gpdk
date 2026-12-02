@@ -200,3 +200,63 @@ def test_devices_named_like_routing_cells_are_not_passthrough(
     top = gf.Component(f"{request.node.callspec.id}_top")
     top.add_ref(device_cell())
     assert extracted_devices(top, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("transistor", "tap_doping", "device", "width"),
+    [("nch", "p", "nch", 0.56), ("pch", "n", "pch", 1.12)],
+)
+def test_default_config_extracts_the_tutorial_transistors(
+    transistor: str, tap_doping: str, device: str, width: float, tmp_path: Path
+) -> None:
+    """The tutorial's transistor extracts with the default config as one 4-terminal device.
+
+    As in its inverter: no guard ring, a bulk tap below it; w, l, nf and equivalent drain and source.
+    """
+    from gflvs.gflvs_refactor import ElectricalDeviceExtractionPolicy
+    from result import Ok
+
+    from gpdk.cells import bulk_tap
+    from gpdk.tech import LAYER
+
+    PDK.activate()
+    top = gf.Component()
+    top.add_ref(getattr(cells, transistor)(l_gate=0.28, w_gate=width, grw=0))
+    tap_y = (
+        -width / 2 - 0.23 - 0.34
+    )  # the tutorial's tap: its implant butts the transistor's
+    top.add_ref(bulk_tap(doping=tap_doping, width=2.0)).dmovey(tap_y)
+    if tap_doping == "n":
+        top.add_polygon(
+            [(-1.5, tap_y - 0.8), (1.5, tap_y - 0.8), (1.5, width), (-1.5, width)],
+            layer=LAYER.NWELL,
+        )
+    library = gdstk.read_gds(top.write_gds(tmp_path / "transistor.gds"))
+    (cell,) = [c for c in library.top_level() if c.name != "$$$CONTEXT_INFO$$$"]
+    cell.flatten()
+    from gpdk.lvs.rules import PCELL_GENERATORS
+
+    # the waveguide (pcell-fitted) templates never reach electrical extraction
+    electrical_templates = [
+        t
+        for t in DEFAULT_LVS_CONFIG.device_templates
+        if t.device_name not in PCELL_GENERATORS
+    ]
+    results = ElectricalDeviceExtractionPolicy().execute(
+        cell,
+        electrical_templates,
+        DEFAULT_LVS_CONFIG.electrical_device_extraction_config,
+    )
+    devices = [result.unwrap() for result in results if isinstance(result, Ok)]
+
+    assert [d.class_name for d in devices] == [device], results
+    (extracted,) = devices
+    assert {t.name for t in extracted.terminals} == {"Drain", "Source", "Gate", "Bulk"}
+    sizes = {p.name: p.value for p in extracted.parameters}
+    assert {name: sizes[name] for name in ("w", "l", "nf")} == pytest.approx(
+        {"w": width, "l": 0.28, "nf": 1}, rel=1e-3
+    )
+    (template,) = [
+        t for t in DEFAULT_LVS_CONFIG.device_templates if t.device_name == device
+    ]
+    assert template.properties["lvs_equivalent_terminals"] == "drain,source"

@@ -48,21 +48,20 @@ from collections.abc import Callable
 
 import gdstk
 from gflvs import (
-    LVS_EQUIVALENT_TERMINALS_PROPERTY,
     ElectricalDeviceExtractionConfig,
     LvsConfig,
     NetlistTracerConfig,
     WaveguideDeviceExtractionConfig,
+    device_template,
+    electrical_pin,
+    grow,
+    layer,
+    layer_connectivity,
+    mosfet,
+    on_routing_layer,
+    template_layers,
 )
-from gflvs.gflvs_schema import (
-    DeviceParameterTemplate,
-    DeviceTemplate,
-    DeviceTerminalTemplate,
-    DeviceTerminalType,
-    LayerGds,
-    LayerOperation,
-    LayerRef,
-)
+from gflvs.gflvs_schema import DeviceParameterTemplate, DeviceTemplate, LayerRef
 
 from gpdk import cells
 from gpdk.tech import LAYER
@@ -70,7 +69,6 @@ from gpdk.tech import LAYER
 LayerKey = tuple[int, int]
 
 WG: LayerKey = (LAYER.WG.layer, LAYER.WG.datatype)
-M3: LayerKey = (LAYER.M3.layer, LAYER.M3.datatype)
 
 # kfactory requires even widths in dbu: generated PCells snap their parameters to this grid
 PARAMETER_GRID = 0.002
@@ -91,12 +89,6 @@ PASSTHROUGH_DEVICE_CLASS_NAMES: tuple[str, ...] = (
     "wire_corner_cs",
     "rectangle_s",
 )
-
-
-def _layer_op(layer: LayerKey) -> LayerOperation:
-    return LayerOperation(
-        layer_ref_left=LayerRef(layer=LayerGds(layer=layer[0], datatype=layer[1]))
-    )
 
 
 def _snap(value: float) -> float:
@@ -134,17 +126,11 @@ PCELL_GENERATORS: dict[str, Callable[..., gdstk.Cell]] = {
     "mmi1x2": mmi1x2_cell,
 }
 
-PAD_TEMPLATE = DeviceTemplate(
-    device_name="pad",
-    device_terminal_template=[
-        DeviceTerminalTemplate(
-            terminal_name="e1",
-            terminal_type=DeviceTerminalType.DEVICE_TERMINAL_TYPE_PIN,
-            layer_composed_op=_layer_op(M3),
-        )
-    ],
+PAD_TEMPLATE = device_template(
+    "pad",
+    [electrical_pin("e1", layer(LAYER.M3))],
     # the pad ports e1..e4 are the one M3 polygon
-    properties={LVS_EQUIVALENT_TERMINALS_PROPERTY: "e1,e2,e3,e4"},
+    equivalent_terminals="e1,e2,e3,e4",
 )
 COUPLER_TEMPLATE = DeviceTemplate(
     device_name="coupler",
@@ -167,10 +153,58 @@ MMI1X2_TEMPLATE = DeviceTemplate(
     ],
 )
 
+# CMOS: nch/pch (the tutorial's 3.3 V transistors). An nch's gate, S/D and tap lie outside the n-well, a pch's
+# inside, so a compact layout never lets one transistor take the other's diffusion.
+active, poly, contact, metal1 = map(
+    layer, (LAYER.ACTIVE, LAYER.POLY, LAYER.VIAC, LAYER.M1)
+)
+n_implant, p_implant, nwell = map(layer, (LAYER.NPP, LAYER.PPP, LAYER.NWELL))
+MOS_SD_REACH = 2.0  # gate → its S/D active
+MOS_GATE_REACH = 1.0  # gate → its contacted poly pad
+MOS_TAP_REACH = 3.0  # gate → the bulk tap active
+MOS_REACH = 1.0  # gate → the tap under its rail (the MOS reach region)
+
+
+def mos(name: str, implant: LayerRef, tap_implant: LayerRef) -> DeviceTemplate:
+    """MOSFET (SPICE D G S B): w = W·nf, from the S/D facing edges; Drain/Source alternate left to right."""
+    in_well = (
+        (lambda region: region - nwell)
+        if name == "nch"
+        else (lambda region: region & nwell)
+    )
+    gate = in_well((poly & active) & implant)
+    source_drain = ((active & in_well(implant)) & grow(gate, MOS_SD_REACH)) - poly
+    tap = (active & in_well(tap_implant)) & grow(gate, MOS_TAP_REACH)
+    # PEX prices a contact by the implant under it (gpdk/pex/rules.py)
+    source_drain_landing, tap_landing = (
+        ("NPP", "PPP") if name == "nch" else ("PPP", "NPP")
+    )
+    return mosfet(
+        name,
+        gate,
+        electrical_pin(
+            "Drain/Source", on_routing_layer(metal1, source_drain), source_drain_landing
+        ),
+        electrical_pin(
+            "Gate", ((metal1 & contact) & poly) & grow(gate, MOS_GATE_REACH), "POLY"
+        ),
+        electrical_pin("Bulk", on_routing_layer(metal1, tap), tap_landing),
+        reach_um=MOS_REACH,
+    )
+
+
+MOSFET_TEMPLATES = [mos("nch", n_implant, p_implant), mos("pch", p_implant, n_implant)]
+
+# contacts and vias to the pad metal; active and poly stay out of tracing or they short S/D
+LAYER_CONNECTIVITY = layer_connectivity(
+    [(LAYER.VIAC, LAYER.M1, LAYER.VIA1, LAYER.M2, LAYER.VIA2, LAYER.M3)]
+)
+
 DEVICE_TEMPLATES: list[DeviceTemplate] = [
     PAD_TEMPLATE,
     COUPLER_TEMPLATE,
     MMI1X2_TEMPLATE,
+    *MOSFET_TEMPLATES,
 ]
 
 
@@ -180,12 +214,15 @@ def build_lvs_config() -> LvsConfig:
         parameter_relative_tolerance=PARAMETER_RELATIVE_TOLERANCE,
         device_templates=DEVICE_TEMPLATES,
         netlist_tracer_config=NetlistTracerConfig(
-            galvanic_drawing_layers=frozenset({M3}),
+            layer_connectivity=LAYER_CONNECTIVITY,
+            galvanic_drawing_layers=frozenset(LAYER_CONNECTIVITY),
             waveguide_drawing_layers=frozenset({WG}),
             passthrough_device_class_names=PASSTHROUGH_DEVICE_CLASS_NAMES,
         ),
         electrical_device_extraction_config=ElectricalDeviceExtractionConfig(
-            galvanic_drawing_layers=frozenset({M3}),
+            galvanic_drawing_layers=template_layers(
+                t for t in DEVICE_TEMPLATES if t.device_name not in PCELL_GENERATORS
+            ),
         ),
         waveguide_device_extraction_config=WaveguideDeviceExtractionConfig(
             pcell_generators=PCELL_GENERATORS,
