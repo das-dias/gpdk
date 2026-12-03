@@ -47,8 +47,6 @@ cells-regen:
 
 docs:
 	uv run python .github/write_cells.py
-	# committed outputs: running it needs ngspice, gfpex and the gdsfactory-drc runner (see the notebook)
-	uv run --extra docs jupyter nbconvert --to markdown --embed-images notebooks/inverter_design_tutorial.ipynb --output-dir docs
 	cp CHANGELOG.md docs/changelog.md
 	cp README.md docs/index.md
 	uv run --extra docs zensical build -f docs/zensical.toml
