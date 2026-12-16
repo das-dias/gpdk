@@ -17,12 +17,17 @@ classifiers = [
   "Operating System :: OS Independent"
 ]
 dependencies = [
+  "gpdk-py-models==0.0.1",
   "gdsfactory~=9.51.0",
-  "gplugins[sax]~=2.1.0",
-  "doroutes>=1.5,<1.6",
-  "playdough~=0.5.2",
+  "gplugins~=2.1.0",
+  "doroutes>=1.5,<1.7",
+  "playdough>=0.5.2,<0.7.0",
   "pdk-schema~=0.3.0",
-  "pytz"
+  "pytz",
+  "gflvs>=0.4.1",
+  "gfpex>=0.5.0",
+  "gfschema>=0.2.0",
+  "oxymorph"
 ]
 description = "Generic PDK for gdsfactory"
 keywords = ["eda", "photonics", "python", "pdk"]
@@ -34,7 +39,7 @@ version = "0.0.1"
 
 [project.optional-dependencies]
 active = [
-  "circulax>=0.2.3"
+  "gpdk-py-models[active]==0.0.1"
 ]
 dev = [
   "jsondiff",
@@ -55,7 +60,7 @@ docs = [
   "nbconvert",
   "soupsieve>=4.0",  # Security floor for nbconvert's Beautiful Soup dependency.
   "mkdocstrings[python]>=0.27.0",
-  "zensical>=0.0.40,<0.1.0"
+  "zensical>=0.0.40,<0.2.0"
 ]
 # Renders and executes the notebooks under notebooks/ (the femwell stack).
 # tidy3d is intentionally excluded: it pins filelock<4, which reverts the
@@ -70,25 +75,12 @@ femwell = [
   "pandas",
   "tqdm"
 ]
-# inverter design tutorial (notebooks/inverter_design_tutorial.ipynb): schematic, simulation, DRC, LVS, PEX
-tutorial = [
-  "gflvs",
-  "kfnetlist",
-  "pymoo>=0.6.0",  # gflvs imports it but only lists it as a dev dep
-  "oxymorph",
-  "gfpex",
-  "circulax",
-  "kweb",
-  "starlette<1",  # kweb 2.0.4 calls the removed add_websocket_route
-  "fabcheck",
-  "pandas",
-  "matplotlib",
-  "jupyter",
-  "nbconvert[webpdf]"
-]
+# inverter design tutorial (notebooks/inverter_design_tutorial.ipynb): schematic, ngspice, DRC, LVS, PEX
+tutorial = ["fabcheck", "pandas", "matplotlib", "jupyter", "nbconvert"]
+verilog-a = ["gpdk-va-models==0.0.1"]
 
 [tool.codespell]
-ignore-words-list = "te, te/tm, ba, fpr, fpr_spacing, ro, nd, donot, schem, distrubuted, intered, thi, whe, Aline, Adrea"
+ignore-words-list = "te, te/tm, ba, fpr, fpr_spacing, ro, nd, donot, schem, distrubuted, intered, thi, whe, Aline, Adrea, inout"
 
 [tool.gdsfactoryplus]
 name = "gpdk"
@@ -104,7 +96,7 @@ name = "gpdk"
 identifier = "gpdk"
 
 [tool.gdsfactoryplus.sidebar]
-default_libraries = ["doroutes", "gpdk"]
+default_libraries = ["__project__:gpdk/samples", "gpdk"]
 
 [tool.gdsfactoryplus.sim.wls]
 max = 1.6
@@ -115,7 +107,7 @@ num = 1000
 python_version = "3.12"
 
 [tool.pytest.ini_options]
-addopts = '--tb=short --ignore=gpdk/pex'
+addopts = '--tb=short'
 python_files = ["gpdk/*.py", "tests/*.py"]
 testpaths = ["gpdk/", "tests"]
 
@@ -160,7 +152,7 @@ convention = "google"
 "*" = ["klayout/**/*", "gds/**/*"]
 
 [tool.tbump]
-file = [{ src = "README.md" }, { src = "pyproject.toml" }, { src = "gpdk/__init__.py" }]
+file = [{ src = "README.md" }, { src = "pyproject.toml" }, { src = "gpdk/__init__.py" }, { src = "packages/gpdk-va-models/pyproject.toml" }, { src = "packages/gpdk-py-models/pyproject.toml" }]
 
 [tool.tbump.git]
 message_template = "Bump to {new_version}"
@@ -190,33 +182,27 @@ constraint-dependencies = [
   "gsim>=0.10.0"
 ]
 exclude-newer = "7 days"
-# gflvs needs kfnetlist main (0.4.x, protobuf>=7.36) and numpy>=2.5.1: lift older caps for the whole project.
-override-dependencies = ["protobuf>=7.36", "kfnetlist>=0.4.1", "numpy>=2.5.1"]
+# gflvs needs protobuf>=7.35.1 (gfschema) and numpy>=2.5.1; these lift vlsir's protobuf<5 cap (via gdsfactoryplus),
+# which runs on protobuf 7.x, and tidy3d's numpy<2.5 cap for the whole project.
+override-dependencies = ["protobuf>=7.36", "numpy>=2.5.1"]
 required-environments = [
   # Managed by GDSFactory+: required interpreter targets (linux-x86_64)
   "sys_platform == 'linux' and platform_machine == 'x86_64'"
 ]
 
-[[tool.uv.index]]
-# GDSFactory+ private registry. Credentials come from the environment:
-# UV_INDEX_GFP_PRIVATE_USERNAME=user, UV_INDEX_GFP_PRIVATE_PASSWORD=<GF+ API key>.
-name = "gfp-private"
-url = "https://api.gdsfactory.com/api/portal/v1/packages/pypi/01660aaf-92f9-42a7-bd2d-0df7de79ce8b/simple"
-explicit = true
-
-[tool.uv.sources]
-gflvs = { index = "gfp-private" }
-gfpex = { index = "gfp-private" }
-oxymorph = { index = "gfp-private" }
-circulax = { git = "https://github.com/gdsfactory/circulax", branch = "development" }
-# rev (not branch) must match gflvs's own kfnetlist source, or uv sees two URLs
-kfnetlist = { git = "https://github.com/gdsfactory/kfnetlist.git", rev = "main" }
-
 [tool.uv.exclude-newer-package]
+# Admit the sign-off engines' 2026-12-15 PyPI releases (gflvs 0.4.1, gfpex 0.5.0) during the global cooldown.
+# Remove these overrides after 2026-12-22.
+gflvs = "2026-12-16T00:00:00Z"
+gfpex = "2026-12-16T00:00:00Z"
+gfschema = "2026-12-16T00:00:00Z"
 # Admit only the published gsim 0.10.0 artifacts during the global cooldown.
 # Remove this override after 2026-11-20 21:04:12 UTC.
 gsim = "2026-11-13T21:04:12Z"
-# The GDSFactory+ registry publishes no upload dates, so the cooldown would drop these.
-gflvs = false
-gfpex = false
-oxymorph = false
+oxymorph = "2026-12-16T00:00:00Z"
+
+[tool.uv.sources]
+gpdk-py-models = { path = "packages/gpdk-py-models", editable = true }
+# Source development can run layout checks before model wheels are released.
+# Published metadata retains the exact model distribution dependencies above.
+gpdk-va-models = { path = "packages/gpdk-va-models", editable = true }

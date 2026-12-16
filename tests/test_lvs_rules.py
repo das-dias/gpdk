@@ -1,28 +1,36 @@
-"""gflvs LVS rules for gpdk: each corpus layout extracts the expected devices (skipped without gflvs).
+"""gflvs LVS rules for gpdk: each corpus layout extracts the expected devices.
 
 The layouts are the Elvis LVS corpus schematics in ``tests/lvs_corpus`` built with gpdk.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 
 import gdsfactory as gf
+import gdstk
+import gflvs
+import oxymorph
 import pytest
 
-gflvs = pytest.importorskip("gflvs")
-
-import gdstk  # noqa: E402
-from kfnetlist import morphnet  # noqa: E402
-
-from gpdk import PDK, cells  # noqa: E402
-from gpdk.lvs import rules  # noqa: E402
-from gpdk.lvs.rules import DEFAULT_LVS_CONFIG  # noqa: E402
+from gpdk import PDK, cells
+from gpdk.lvs.rules import DEFAULT_LVS_CONFIG
+from gpdk.tech import LAYER
 
 CORPUS = Path(__file__).parent / "lvs_corpus"
-# the fit accepts a 1e-3 XOR: its parameters agree with the drawn ones within a grid step (um)
-FIT_TOLERANCE = 1e-3
+# extracted lengths land on the 1 nm grid (um)
+GRID_TOLERANCE = 1e-3
+
+
+def one_device_reference(
+    name: str, instance: str, device: str, parameters: list[tuple[str, float]]
+) -> oxymorph.Circuit:
+    """A schematic of one ``device`` instance with ``parameters``, its ports unconnected."""
+    module = oxymorph.module(name)
+    module.add(oxymorph.module_reference(instance, device, parameters=parameters))
+    return oxymorph.Circuit(name=name, top_module=name).add(module)
 
 
 @pytest.fixture(autouse=True)
@@ -32,35 +40,32 @@ def activate_pdk() -> None:
 
 
 def library_of(component: gf.Component, directory: Path) -> gdstk.Library:
-    """*component* written to GDS and read back, without gdsfactory's ``$$$CONTEXT_INFO$$$`` cell."""
-    gds_path = directory / f"{component.name}.gds"
-    component.write_gds(gds_path)
-    library = gdstk.read_gds(str(gds_path))
-    library.remove(*[cell for cell in library.cells if cell.name.startswith("$$$")])
-    return library
+    """*component* written to GDS and read back with gdsfactory's ``$$$CONTEXT_INFO$$$`` cell.
+
+    The context cell holds each cell's kfactory function name and ports: without it a waveguide device has no
+    ports, which gflvs reports as ``LVS/device_extraction``.
+    """
+    return gflvs.layout_component_to_gdstk_library(component, directory)
+
+
+def extracted_layout(component: gf.Component, directory: Path):
+    """The gflvs LayoutToNetlist of *component*'s layout."""
+    _, layout_to_netlist, _ = gflvs.layout_to_netlist(
+        library_of(component, directory),
+        replace(DEFAULT_LVS_CONFIG, topcell=component.name),
+    )
+    return layout_to_netlist
 
 
 def extracted_devices(
     component: gf.Component, directory: Path
 ) -> dict[str, list[dict[str, float]]]:
     """The devices gflvs extracts from *component*'s layout: class name -> one parameter dict per device."""
-    config = DEFAULT_LVS_CONFIG
-    netlist, _, _ = gflvs.layout_to_netlist(
-        library_of(component, directory),
-        component.name,
-        device_templates=config.device_templates,
-        nettracer_config=config.netlist_tracer_config,
-        electrical_device_extraction_config=config.electrical_device_extraction_config,
-        waveguide_device_extraction_config=config.waveguide_device_extraction_config,
-    )
     devices: dict[str, list[dict[str, float]]] = {}
-    for circuit in netlist.circuits:
-        for subcircuit in circuit.subcircuits:
-            devices.setdefault(subcircuit.class_name, []).append(
-                {
-                    parameter.name: parameter.default_value.prefixed_value.double_value
-                    for parameter in subcircuit.parameters
-                }
+    for device in extracted_layout(component, directory).devices:
+        if device.class_name:  # the top Device (the top cell's pins) has no class
+            devices.setdefault(device.class_name, []).append(
+                {parameter.name: parameter.value for parameter in device.parameters}
             )
     return devices
 
@@ -91,77 +96,53 @@ def test_corpus_layout_extracts_its_devices(
     assert {
         class_name: len(found) for class_name, found in devices.items()
     } == expected_counts
-    if name == "coupler_test":
-        # the fit lands within a grid step of the drawn gap and length
-        assert devices["coupler"][0] == pytest.approx(
-            {"gap": 0.2, "length": 10.0}, abs=FIT_TOLERANCE
-        )
-
-
-def test_mmi1x2_fit_recovers_its_parameters(tmp_path: Path) -> None:
-    """The mmi1x2 PCell fit returns the drawn length and width."""
-    top = gf.Component("mmi1x2_top")
-    top.add_ref(cells.mmi1x2(length_mmi=8.0, width_mmi=3.0))
-    (mmi,) = extracted_devices(top, tmp_path)["mmi1x2"]
-    assert mmi == pytest.approx(
-        {"length_mmi": 8.0, "width_mmi": 3.0}, abs=FIT_TOLERANCE
-    )
-
-
-def test_parameters_are_compared(tmp_path: Path) -> None:
-    """A reference mmi1x2 of another length fails LVS: no template is blackboxed."""
-    top = gf.Component("mmi1x2_mismatch_top")
-    top.add_ref(cells.mmi1x2(length_mmi=8.0, width_mmi=3.0))
-    reference = morphnet.Netlist(name=top.name, top_circuit=top.name)
-    circuit = morphnet.circuit(top.name)
-    circuit.add(
-        morphnet.subcircuit(
-            "mmi",
-            "mmi1x2",
-            class_name="mmi1x2",
-            parameters=[("length_mmi", 12.0), ("width_mmi", 3.0)],
-        )
-    )
-    reference.add(circuit)
-    ok, _, _, report = gflvs.lvs(
-        reference,
-        library_of(top, tmp_path),
-        DEFAULT_LVS_CONFIG,
-        topcell=top.name,
-    )
-    assert not ok
-    assert "LVS/parameter_mismatch" in {item.category for item in report.items}
 
 
 @pytest.mark.parametrize(
-    ("reference_gap", "clean"), [(0.2, True), (0.25, False)], ids=["drawn", "other"]
+    ("device_cell", "ports", "drawn", "other"),
+    [
+        (
+            lambda: cells.mmi1x2(length_mmi=8.0, width_mmi=3.0),
+            ["o1", "o2", "o3"],
+            [("length_mmi", 8.0), ("width_mmi", 3.0)],
+            [("length_mmi", 12.0), ("width_mmi", 3.0)],
+        ),
+        (
+            lambda: cells.coupler(gap=0.2, length=10.0),
+            ["o1", "o2", "o3", "o4"],
+            [("gap", 0.2), ("length", 10.0)],
+            [("gap", 0.25), ("length", 10.0)],
+        ),
+    ],
+    ids=["mmi1x2", "coupler"],
 )
-def test_coupler_parameters_pass_or_fail_at_the_shipped_tolerance(
-    reference_gap: float, clean: bool, tmp_path: Path
+def test_waveguide_devices_are_black_boxes(
+    device_cell, ports, drawn, other, request: pytest.FixtureRequest, tmp_path: Path
 ) -> None:
-    """The default config passes the coupler its own fit (gap 0.1996 for 0.2) and fails a clearly different gap."""
-    top = gf.Component(f"coupler_tolerance_{round(reference_gap * 100)}_top")
-    top.add_ref(cells.coupler(gap=0.2, length=10.0))
-    reference = morphnet.Netlist(name=top.name, top_circuit=top.name)
-    circuit = morphnet.circuit(top.name)
-    circuit.add(
-        morphnet.subcircuit(
-            "coupler",
-            "coupler",
-            class_name="coupler",
-            parameters=[("gap", reference_gap), ("length", 10.0)],
+    """Gflvs 0.4 has no waveguide PCell fit: a waveguide device exposes its kfactory ports and no parameters.
+
+    So LVS passes the drawn and another size alike, noting each skipped parameter check.
+    """
+    top = gf.Component(f"{request.node.callspec.id}_black_box_top")
+    top.add_ref(device_cell())
+    device_name = request.node.callspec.id
+    (device,) = [
+        device
+        for device in extracted_layout(top, tmp_path).devices
+        if device.class_name == device_name
+    ]
+    assert [terminal.name for terminal in device.terminals] == ports
+    assert not device.parameters
+    for parameters in (drawn, other):
+        ok, _, _, report = gflvs.run_lvs(
+            one_device_reference(top.name, "device", device_name, parameters),
+            library_of(top, tmp_path),
+            DEFAULT_LVS_CONFIG,
+            topcell=top.name,
         )
-    )
-    reference.add(circuit)
-    ok, _, _, report = gflvs.lvs(
-        reference,
-        library_of(top, tmp_path),
-        DEFAULT_LVS_CONFIG,
-        topcell=top.name,
-    )
-    categories = {item.category for item in report.items}
-    assert ok is clean
-    assert ("LVS/parameter_mismatch" in categories) is (not clean)
+        categories = {item.category for item in report.items}
+        assert ok, categories
+        assert "LVS/parameter_check_skipped" in categories
 
 
 def test_routing_cells_are_passthrough(tmp_path: Path) -> None:
@@ -203,87 +184,49 @@ def test_devices_named_like_routing_cells_are_not_passthrough(
     assert extracted_devices(top, tmp_path)
 
 
+@pytest.mark.parametrize("device", ["nch", "pch"])
 @pytest.mark.parametrize(
-    ("transistor", "tap_doping", "device", "width"),
-    [("nch", "p", "nch", 0.56), ("pch", "n", "pch", 1.12)],
+    ("w_gate", "l_gate", "nf"),
+    [(0.22, 0.28, 1), (1.0, 0.5, 1), (2.0, 0.28, 2), (0.56, 1.0, 3)],
 )
-def test_default_config_extracts_the_tutorial_transistors(
-    transistor: str, tap_doping: str, device: str, width: float, tmp_path: Path
+def test_mos_templates_extract_the_inverter_devices(
+    device: str, w_gate: float, l_gate: float, nf: int, tmp_path: Path
 ) -> None:
-    """The tutorial's transistor extracts with the default config as one 4-terminal device.
-
-    As in its inverter: no guard ring, a bulk tap below it; w, l, nf and equivalent drain and source.
-    """
-    from gflvs.gflvs_refactor import ElectricalDeviceExtractionPolicy
-    from result import Ok
-
-    from gpdk.cells import bulk_tap
-    from gpdk.tech import LAYER
-
-    PDK.activate()
-    top = gf.Component()
-    top.add_ref(getattr(cells, transistor)(l_gate=0.28, w_gate=width, grw=0))
-    tap_y = (
-        -width / 2 - 0.23 - 0.34
-    )  # the tutorial's tap: its implant butts the transistor's
-    top.add_ref(bulk_tap(doping=tap_doping, width=2.0)).dmovey(tap_y)
-    if tap_doping == "n":
-        top.add_polygon(
-            [(-1.5, tap_y - 0.8), (1.5, tap_y - 0.8), (1.5, width), (-1.5, width)],
-            layer=LAYER.NWELL,
-        )
-    library = gdstk.read_gds(top.write_gds(tmp_path / "transistor.gds"))
-    (cell,) = [c for c in library.top_level() if c.name != "$$$CONTEXT_INFO$$$"]
-    cell.flatten()
-    from gpdk.lvs.rules import PCELL_GENERATORS
-
-    # the waveguide (pcell-fitted) templates never reach electrical extraction
-    electrical_templates = [
-        t
-        for t in DEFAULT_LVS_CONFIG.device_templates
-        if t.device_name not in PCELL_GENERATORS
+    """A gpdk nch/pch extracts as one device: w is the total gate width, l the gate length, nf the fingers."""
+    top = gf.Component(f"{device}_w{w_gate}_l{l_gate}_nf{nf}_top")
+    top.add_ref(getattr(cells, device)(w_gate=w_gate, l_gate=l_gate, nf=nf))
+    (extracted,) = [
+        extracted
+        for extracted in extracted_layout(top, tmp_path).devices
+        if extracted.class_name
     ]
-    results = ElectricalDeviceExtractionPolicy().execute(
-        cell,
-        electrical_templates,
-        DEFAULT_LVS_CONFIG.electrical_device_extraction_config,
-    )
-    devices = [result.unwrap() for result in results if isinstance(result, Ok)]
+    assert extracted.class_name == device
+    parameters = {parameter.name: parameter.value for parameter in extracted.parameters}
+    assert parameters["w"] == pytest.approx(w_gate * nf, abs=GRID_TOLERANCE)
+    assert parameters["l"] == pytest.approx(l_gate, abs=GRID_TOLERANCE)
+    assert parameters["nf"] == nf
+    assert {terminal.name for terminal in extracted.terminals} == {
+        "Drain",
+        "Source",
+        "Gate",
+        "Bulk",
+    }
 
-    assert [d.class_name for d in devices] == [device], results
-    (extracted,) = devices
-    assert {t.name for t in extracted.terminals} == {"Drain", "Source", "Gate", "Bulk"}
-    sizes = {p.name: p.value for p in extracted.parameters}
-    assert {name: sizes[name] for name in ("w", "l", "nf")} == pytest.approx(
-        {"w": width, "l": 0.28, "nf": 1}, rel=1e-3
+
+def test_pin_rows_land_on_the_metals(tmp_path: Path) -> None:
+    """Each routing metal has a PIN row on its own layer number; a labelled pin box there is a top-level pin."""
+    policies = DEFAULT_LVS_CONFIG.electrical_connectivity_policies
+    assert policies.pin_layers == tuple(
+        gflvs.PdkLayer(layer.layer, layer.datatype, gflvs.LayerPurpose.PIN)
+        for layer in (LAYER.M1_PIN, LAYER.M2_PIN, LAYER.M3_PIN)
     )
-    (template,) = [
-        t for t in DEFAULT_LVS_CONFIG.device_templates if t.device_name == device
+    top = gf.Component("m1_pin_top")
+    top.add_polygon([(0, 0), (4, 0), (4, 1), (0, 1)], layer=LAYER.M1)
+    top.add_polygon([(0, 0), (1, 0), (1, 1), (0, 1)], layer=LAYER.M1_PIN)
+    top.add_label("a", position=(0.5, 0.5), layer=LAYER.M1_PIN)
+    (top_device,) = [
+        device
+        for device in extracted_layout(top, tmp_path).devices
+        if not device.class_name
     ]
-    assert template.properties["lvs_equivalent_terminals"] == "drain,source"
-
-
-def test_neighbouring_transistors_extract_as_two_devices(tmp_path) -> None:
-    """Two transistors 0.4 um apart extract as two devices: their reach never merges them."""
-    from gflvs.gflvs_refactor import ElectricalDeviceExtractionPolicy
-
-    PDK.activate()
-    top = gf.Component()
-    first = top.add_ref(cells.nch(l_gate=0.28, w_gate=0.56, grw=0))
-    second = top.add_ref(cells.nch(l_gate=0.28, w_gate=0.56, grw=0))
-    second.dmovex(first.dxsize + 0.4)
-    library = gdstk.read_gds(top.write_gds(tmp_path / "two.gds"))
-    (cell,) = [c for c in library.top_level() if c.name != "$$$CONTEXT_INFO$$$"]
-    cell.flatten()
-    config = rules.DEFAULT_LVS_CONFIG
-    results = ElectricalDeviceExtractionPolicy().execute(
-        cell,
-        [
-            t
-            for t in config.device_templates
-            if t.device_name not in rules.PCELL_GENERATORS
-        ],
-        config.electrical_device_extraction_config,
-    )
-    class_names = [r.unwrap().class_name for r in results if r.is_ok()]
-    assert class_names.count("nch") == 2, class_names
+    assert [terminal.name for terminal in top_device.terminals] == ["a"]

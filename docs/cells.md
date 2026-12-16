@@ -234,12 +234,6 @@ A layout preview requires explicit arguments.
 
 ![Layout of bolometer](cells_images/bolometer.png){ loading=lazy }
 
-## bulk_tap
-
-::: gpdk.cells.bulk_tap
-
-![Layout of bulk_tap](cells_images/bulk_tap.png){ loading=lazy }
-
 ## bump_pad
 
 ::: gpdk.cells.bump_pad

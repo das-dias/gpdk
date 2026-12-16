@@ -2,36 +2,30 @@
 
 from __future__ import annotations
 
-import pytest
+import gfpex
+import gfschema
 
-pytest.importorskip(
-    "gfpex.gfpex"
-)  # not bare "gfpex": a folder named gfpex on sys.path would satisfy it
-
-from gfpex.gfpex import Techfile  # noqa: E402
-
-from gpdk.layer_map import LAYER  # noqa: E402
-from gpdk.pex.rules import DEFAULT_PEX_RULES_CONFIG as CFG  # noqa: E402
+from gpdk.layer_map import LAYER
+from gpdk.pex.rules import DEFAULT_PEX_RULES_CONFIG as CFG
 
 
 def _names() -> set[str]:
     """Drawn layer names plus the LVS computed names gpdk uses for stack layers and contacts."""
     return {layer.name for layer in CFG.layers} | {
-        computed.layer_info.name for computed in CFG.lvs_computed_layers
+        computed.name for computed in CFG.computed_layers
     }
 
 
 def _contacts():
-    for stack_layer in CFG.process_stack.layers:
-        layer = stack_layer.metal_layer or stack_layer.diffusion_layer
-        if layer is not None and layer.contact_above is not None:
-            yield layer.contact_above
+    return gfpex.techfile_get_stack_contacts(CFG)
 
 
-def test_round_trip() -> None:
-    """The config is a Techfile and survives a JSON round trip."""
-    assert isinstance(CFG, Techfile)
-    assert Techfile.model_validate_json(CFG.to_json()) == CFG
+def test_round_trip(tmp_path) -> None:
+    """The config is a gfschema.Technology and survives a JSON round trip."""
+    assert isinstance(CFG, gfschema.Technology)
+    path = tmp_path / "gpdk_pex.json"
+    gfpex.techfile_save_json(CFG, path)
+    assert gfpex.techfile_load_json(path) == CFG
 
 
 def test_names_resolve() -> None:
@@ -40,7 +34,7 @@ def test_names_resolve() -> None:
     used = [
         s.name
         for s in CFG.process_stack.layers
-        if s.metal_layer is not None or s.diffusion_layer is not None
+        if s.HasField("metal_layer") or s.HasField("diffusion_layer")
     ]
     for contact in _contacts():
         used += [contact.name, contact.layer_below, contact.metal_above]
@@ -53,7 +47,7 @@ def test_names_resolve() -> None:
         for n in (r.contact_name, r.device_layer_name, r.layer_above)
     ]
     used += [r.via_name for r in resistance.vias]
-    used += [c.layer_name for c in capacitance.substrates + capacitance.sidewalls]
+    used += [c.layer_name for c in [*capacitance.substrates, *capacitance.sidewalls]]
     used += [
         n for c in capacitance.overlaps for n in (c.top_layer_name, c.bottom_layer_name)
     ]
@@ -66,7 +60,7 @@ def test_names_resolve() -> None:
 def test_gds_pairs_match_layer() -> None:
     """Drawn GDS pairs equal gpdk LAYER."""
     for layer in CFG.layers:
-        pair = layer.drw_gds_pair
+        pair = layer.drawing_gds_pair
         assert (pair.layer, pair.datatype) == tuple(getattr(LAYER, layer.name)), (
             layer.name
         )
@@ -75,7 +69,7 @@ def test_gds_pairs_match_layer() -> None:
 def test_metal_z_increases() -> None:
     """Metal z increases with stack order."""
     metals = [
-        s.metal_layer for s in CFG.process_stack.layers if s.metal_layer is not None
+        s.metal_layer for s in CFG.process_stack.layers if s.HasField("metal_layer")
     ]
     z = [m.z for m in metals]
     assert len(z) > 1
@@ -88,7 +82,7 @@ def test_metal_z_increases() -> None:
 
 def test_z_lookup_has_contacts() -> None:
     """The z lookup covers every contact."""
-    lookup = CFG.build_layer_z_lookup()
+    lookup = gfpex.techfile_build_layer_z_lookup(CFG)
     names = {c.name for c in _contacts()}
     assert names
     assert names <= lookup.keys()
@@ -221,3 +215,13 @@ def test_pex_rules_match_gf180() -> None:
         GF180_FITTING_FACTORS
     )
     assert CFG.process_parasitics.side_halo == 8.0
+
+
+def test_metals_map_their_pins_to_the_metal() -> None:
+    """The pins LVS reads on M1_PIN / M2_PIN / M3_PIN belong to those metals."""
+    layers = {layer.name: layer for layer in CFG.layers}
+    for metal in ("M1", "M2", "M3"):
+        pair = layers[metal].pin_gds_pair
+        assert (pair.layer, pair.datatype) == tuple(getattr(LAYER, f"{metal}_PIN")), (
+            metal
+        )

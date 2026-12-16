@@ -1,7 +1,6 @@
 """Validate cell metadata annotations against the real GDS cells.
 
-Mirrors the intel PDK's ``tests/test_schematics.py``: every annotated gpdk
-cell must
+Every annotated gpdk cell must
 
 * declare a non-empty ``device_type`` that is a symbol type supported by the
   gdsfactoryplus Mosaic editor,

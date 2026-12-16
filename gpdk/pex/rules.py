@@ -34,33 +34,15 @@ from __future__ import annotations
 from itertools import combinations
 from typing import NamedTuple
 
-from gfpex.gfpex import (
-    CapacitanceFittingFactors,
+from gfschema import (
     CapacitanceInfo,
-    ComputedLayerInfo,
-    ComputedLayerKind,
-    Contact,
-    ContactResistance,
-    DiffusionLayer,
-    FieldOxideLayer,
-    GDSPair,
+    ComputedLayer,
+    LayerGds,
     LayerInfo,
-    LayerPurpose,
-    LayerResistance,
-    MetalLayer,
-    OverlapCapacitance,
-    ProcessParasiticsInfo,
+    LayerRef,
     ProcessStackInfo,
     ResistanceInfo,
-    SideOverlapCapacitance,
-    SidewallCapacitance,
-    SimpleDielectricLayer,
-    StackLayerInfo,
-    StackLayerType,
-    SubstrateCapacitance,
-    SubstrateLayer,
-    Techfile,
-    ViaResistance,
+    Technology,
 )
 
 from gpdk.layer_map import LAYER
@@ -68,16 +50,15 @@ from gpdk.layer_stack import DOPING, LAYER_STACK, LayerStackParameters
 
 __all__ = ["DEFAULT_PEX_RULES_CONFIG"]
 
-DIFF = LayerPurpose.PURPOSE_DIFF
-NWELL = LayerPurpose.PURPOSE_NWELL
-NIMP = LayerPurpose.PURPOSE_N_IMPLANT
-PIMP = LayerPurpose.PURPOSE_P_IMPLANT
-CONT = LayerPurpose.PURPOSE_CONTACT
-METAL = LayerPurpose.PURPOSE_METAL
-VIA = LayerPurpose.PURPOSE_VIA
-MIM = LayerPurpose.PURPOSE_MIM_CAP
+DIFF = LayerInfo.PURPOSE_DIFF
+NWELL = LayerInfo.PURPOSE_NWELL
+NIMP = LayerInfo.PURPOSE_N_IMPLANT
+PIMP = LayerInfo.PURPOSE_P_IMPLANT
+CONT = LayerInfo.PURPOSE_CONTACT
+METAL = LayerInfo.PURPOSE_METAL
+VIA = LayerInfo.PURPOSE_VIA
+MIM = LayerInfo.PURPOSE_MIM_CAP
 
-KREG = ComputedLayerKind.KIND_REGULAR
 
 STACK = LayerStackParameters
 OHM_TO_MILLIOHM = 1e3
@@ -258,11 +239,11 @@ CUTS = (
 DEVICE_CONTACTS = {"viac_npp_con", "viac_ppp_con", "viac_poly_con"}
 
 
-def _gds_pair(gds: tuple[int, int]) -> GDSPair:
-    return GDSPair(layer=gds[0], datatype=gds[1])
+def _gds_pair(gds: tuple[int, int]) -> LayerGds:
+    return LayerGds(layer=gds[0], datatype=gds[1])
 
 
-def _build_layers(tech: Techfile) -> None:
+def _build_layers(tech: Technology) -> None:
     """Drawn gpdk layers that carry current or define wells / implants."""
     drawn_layers = (
         (NWELL, "NWELL", LAYER.NWELL, "N-well region"),
@@ -284,44 +265,32 @@ def _build_layers(tech: Techfile) -> None:
             LayerInfo(
                 purpose=purpose,
                 name=name,
-                drw_gds_pair=_gds_pair(gds),
+                drawing_gds_pair=_gds_pair(gds),
+                # the logical pin layer LVS reads the metal's pins on (gf-pex maps them to the metal)
+                pin_gds_pair=_gds_pair(getattr(LAYER, f"{name}_PIN"))
+                if hasattr(LAYER, f"{name}_PIN")
+                else None,
                 description=description,
             )
         )
 
 
-def _build_lvs_computed_layers(tech: Techfile) -> None:
-    """Connectivity names used in the stack; contacts map back to their drawn cut layer."""
+def _build_computed_layers(tech: Technology) -> None:
+    """Connectivity names used in the stack, each a computed layer equal to its drawn layer (cuts: their cut)."""
     for conductor in CONDUCTORS.values():
-        tech.lvs_computed_layers.append(
-            ComputedLayerInfo(
-                kind=KREG,
-                layer_info=LayerInfo(
-                    purpose=METAL,
-                    name=conductor.name,
-                    drw_gds_pair=_gds_pair(conductor.gds),
-                    description=f"Computed layer for {conductor.name}",
-                ),
-                original_layer_name=conductor.name,
+        tech.computed_layers.append(
+            ComputedLayer(
+                name=conductor.name, layer_ref_left=LayerRef(name=conductor.name)
             )
         )
-    for cut_name, original_name, gds, below, above in CUTS:
-        tech.lvs_computed_layers.append(
-            ComputedLayerInfo(
-                kind=KREG,
-                layer_info=LayerInfo(
-                    purpose=CONT if cut_name in DEVICE_CONTACTS else VIA,
-                    name=cut_name,
-                    drw_gds_pair=_gds_pair(gds),
-                    description=f"Computed {original_name} between {below} and {above}",
-                ),
-                original_layer_name=original_name,
-            )
+    for cut_name, original_name, _gds, _below, _above in CUTS:
+        tech.computed_layers.append(
+            ComputedLayer(name=cut_name, layer_ref_left=LayerRef(name=original_name))
         )
 
 
-def _make_contact(cut_name: str, below: str, above: str) -> Contact:
-    return Contact(
+def _make_contact(cut_name: str, below: str, above: str) -> ProcessStackInfo.Contact:
+    return ProcessStackInfo.Contact(
         name=cut_name,
         layer_below=below,
         metal_above=above,
@@ -332,36 +301,35 @@ def _make_contact(cut_name: str, below: str, above: str) -> Contact:
     )
 
 
-def _build_process_stack(tech: Techfile) -> None:
+def _build_process_stack(tech: Technology) -> None:
     """SOI stack: Si substrate, BOX, doped slab, poly, M1 / heater, M2, MIM, M3, oxide."""
-    tech.process_stack = ProcessStackInfo()
     layers = tech.process_stack.layers
     contacts_by_lower = {below: [] for _, _, _, below, _ in CUTS}
     for cut_name, _, _, below, above in CUTS:
         contacts_by_lower[below].append(_make_contact(cut_name, below, above))
 
     layers.append(
-        StackLayerInfo(
+        ProcessStackInfo.LayerInfo(
             name="subs",
-            layer_type=StackLayerType.LAYER_TYPE_SUBSTRATE,
-            substrate_layer=SubstrateLayer(
+            layer_type=ProcessStackInfo.LAYER_TYPE_SUBSTRATE,
+            substrate_layer=ProcessStackInfo.SubstrateLayer(
                 height=0.0, thickness=STACK.substrate_thickness, reference="box"
             ),
         )
     )
     layers.append(
-        StackLayerInfo(
+        ProcessStackInfo.LayerInfo(
             name="box",
-            layer_type=StackLayerType.LAYER_TYPE_FIELD_OXIDE,
-            field_oxide_layer=FieldOxideLayer(dielectric_k=OXIDE_K),
+            layer_type=ProcessStackInfo.LAYER_TYPE_FIELD_OXIDE,
+            field_oxide_layer=ProcessStackInfo.FieldOxideLayer(dielectric_k=OXIDE_K),
         )
     )
     for name in ("NPP", "PPP"):
         layers.append(
-            StackLayerInfo(
+            ProcessStackInfo.LayerInfo(
                 name=name,
-                layer_type=StackLayerType.LAYER_TYPE_DIFFUSION,
-                diffusion_layer=DiffusionLayer(
+                layer_type=ProcessStackInfo.LAYER_TYPE_DIFFUSION,
+                diffusion_layer=ProcessStackInfo.DiffusionLayer(
                     z=CONDUCTORS[name].z_bottom,
                     reference="box",
                     contact_above=contacts_by_lower[name][0],
@@ -372,10 +340,10 @@ def _build_process_stack(tech: Techfile) -> None:
         conductor = CONDUCTORS[name]
         contact_above = contacts_by_lower.get(name, [None])[0]
         layers.append(
-            StackLayerInfo(
+            ProcessStackInfo.LayerInfo(
                 name=name,
-                layer_type=StackLayerType.LAYER_TYPE_METAL,
-                metal_layer=MetalLayer(
+                layer_type=ProcessStackInfo.LAYER_TYPE_METAL,
+                metal_layer=ProcessStackInfo.MetalLayer(
                     z=conductor.z_bottom,
                     thickness=conductor.thickness,
                     contact_above=contact_above,
@@ -383,19 +351,19 @@ def _build_process_stack(tech: Techfile) -> None:
             )
         )
     layers.append(
-        StackLayerInfo(
+        ProcessStackInfo.LayerInfo(
             name="clad",
-            layer_type=StackLayerType.LAYER_TYPE_SIMPLE_DIELECTRIC,
-            simple_dielectric_layer=SimpleDielectricLayer(
+            layer_type=ProcessStackInfo.LAYER_TYPE_SIMPLE_DIELECTRIC,
+            simple_dielectric_layer=ProcessStackInfo.SimpleDielectricLayer(
                 dielectric_k=OXIDE_K, reference="box"
             ),
         )
     )
     layers.append(
-        StackLayerInfo(
+        ProcessStackInfo.LayerInfo(
             name="air",
-            layer_type=StackLayerType.LAYER_TYPE_SIMPLE_DIELECTRIC,
-            simple_dielectric_layer=SimpleDielectricLayer(
+            layer_type=ProcessStackInfo.LAYER_TYPE_SIMPLE_DIELECTRIC,
+            simple_dielectric_layer=ProcessStackInfo.SimpleDielectricLayer(
                 dielectric_k=AIR_K, reference="clad"
             ),
         )
@@ -441,13 +409,9 @@ def _get_tin_sheet_resistance_milliohm(name: str) -> float:
     )
 
 
-def _build_parasitics(tech: Techfile) -> None:
+def _build_parasitics(tech: Technology) -> None:
     """Sheet / via / contact R and area / edge capacitances for the gpdk stack."""
-    tech.process_parasitics = ProcessParasiticsInfo(
-        side_halo=8.0,  # ASSUMED gf180mcuD.py:830
-        resistance=ResistanceInfo(),
-        capacitance=CapacitanceInfo(),
-    )
+    tech.process_parasitics.side_halo = 8.0
     resistance = tech.process_parasitics.resistance
     capacitance = tech.process_parasitics.capacitance
 
@@ -461,14 +425,16 @@ def _build_parasitics(tech: Techfile) -> None:
     }
     for layer_name, sheet_milliohm in sheet_resistance_milliohm.items():
         resistance.layers.append(
-            LayerResistance(layer_name=layer_name, resistance=sheet_milliohm)
+            ResistanceInfo.LayerResistance(
+                layer_name=layer_name, resistance=sheet_milliohm
+            )
         )
 
     # contact resistance (mΩ/contact): gf180 M1-Nplus / M1-Pplus / M1-Poly
     for cut_name, _, _, below, above in CUTS:
         if cut_name in DEVICE_CONTACTS:
             resistance.contacts.append(
-                ContactResistance(
+                ResistanceInfo.ContactResistance(
                     contact_name=cut_name,
                     device_layer_name=below,
                     layer_above=above,
@@ -479,7 +445,9 @@ def _build_parasitics(tech: Techfile) -> None:
     # via resistance (mΩ/via): gf180 Via1..Via5, keyed by the drawn cut layer
     for via_name in ("VIA1", "VIA2"):
         resistance.vias.append(
-            ViaResistance(via_name=via_name, resistance=GF180_VIA_RESISTANCE)
+            ResistanceInfo.ViaResistance(
+                via_name=via_name, resistance=GF180_VIA_RESISTANCE
+            )
         )
 
     # estimates below use oxide everywhere (k = 3.9): parallel plate + Sakurai-Tamaru fringe
@@ -496,7 +464,7 @@ def _build_parasitics(tech: Techfile) -> None:
             ),
         )
         capacitance.substrates.append(
-            SubstrateCapacitance(
+            CapacitanceInfo.SubstrateCapacitance(
                 layer_name=conductor.name,
                 area_capacitance=area,
                 perimeter_capacitance=perimeter,
@@ -513,7 +481,7 @@ def _build_parasitics(tech: Techfile) -> None:
         upper_template = _get_template_name(upper.name)
         lower_template = _get_template_name(lower.name)
         capacitance.overlaps.append(
-            OverlapCapacitance(
+            CapacitanceInfo.OverlapCapacitance(
                 top_layer_name=upper.name,
                 bottom_layer_name=lower.name,
                 capacitance=GF180_OVERLAP_CAPACITANCE.get(
@@ -526,7 +494,7 @@ def _build_parasitics(tech: Techfile) -> None:
             (lower, upper, lower_template, upper_template),
         ):
             capacitance.sideoverlaps.append(
-                SideOverlapCapacitance(
+                CapacitanceInfo.SideOverlapCapacitance(
                     in_layer_name=in_layer.name,
                     out_layer_name=out_layer.name,
                     capacitance=GF180_SIDEOVERLAP_CAPACITANCE.get(
@@ -544,19 +512,21 @@ def _build_parasitics(tech: Techfile) -> None:
             (permittivity * conductor.thickness, 0.0),
         )
         capacitance.sidewalls.append(
-            SidewallCapacitance(
+            CapacitanceInfo.SidewallCapacitance(
                 layer_name=conductor.name, capacitance=coefficient, offset=offset
             )
         )
 
-    capacitance.fitting_factors = CapacitanceFittingFactors(**GF180_FITTING_FACTORS)
+    capacitance.fitting_factors.CopyFrom(
+        CapacitanceInfo.CapacitanceFittingFactors(**GF180_FITTING_FACTORS)
+    )
 
 
-def _build() -> Techfile:
+def _build() -> Technology:
     """Assemble the gpdk gfpex techfile."""
-    tech = Techfile(name="gpdk")
+    tech = Technology(name="gpdk")
     _build_layers(tech)
-    _build_lvs_computed_layers(tech)
+    _build_computed_layers(tech)
     _build_process_stack(tech)
     _build_parasitics(tech)
     return tech
