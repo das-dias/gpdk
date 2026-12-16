@@ -5,13 +5,10 @@ for gpdk: drawn layers, LVS computed layers, the process stack and the resistanc
 GDS pairs and heights come from `gpdk.layer_map.LAYER` and `gpdk.layer_stack.LAYER_STACK`, so the rules follow the PDK.
 
 ```python
-from gpdk.pex.rules import DEFAULT_PEX_RULES_CONFIG  # a gfpex.gfpex.Techfile
+from gpdk.pex.rules import DEFAULT_PEX_RULES_CONFIG  # a gfschema.Technology
 ```
 
-gfpex is an optional, private dependency; `gpdk` itself imports without it.
-
-gfpex is private: installing it needs read access to `doplaydo/gf-pex`, git authenticated for github.com
-(for example `gh auth login && gh auth setup-git`) and a Rust toolchain to build it.
+gfpex and gfschema are dependencies of gpdk, installed from PyPI with it.
 
 ## Provenance tags
 
@@ -30,8 +27,7 @@ gf180mcuD template values or analytic estimates until then.
 ## Tests
 
 ```bash
-uv pip install gfpex networkx "kfnetlist @ git+https://github.com/gdsfactory/kfnetlist"  # gfpex is private
-make test-pex
+uv run pytest tests/test_pex_gpdk.py -v
 ```
 
-CI runs the same tests through the manual `Test PEX rules with gfpex` workflow, which needs the `GFPEX_TOKEN` secret.
+CI runs them with the rest of the test suite.
