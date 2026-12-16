@@ -46,10 +46,13 @@ def test_sample_schematic_builds(path: pathlib.Path) -> None:
     """
     try:
         component = gf.read.from_yaml(str(path))
-    except ImportError:
+    except ImportError as exc:
         # playdough validates its licence through the opt-in gdsfactoryplus extra.
-        # An installed-but-broken gdsfactoryplus must still fail the test.
-        if importlib.util.find_spec("gdsfactoryplus") is not None:
+        # Skip only when the extra is absent AND the error names it: an installed-but-
+        # broken gdsfactoryplus, or any unrelated broken import, must still fail.
+        if importlib.util.find_spec(
+            "gdsfactoryplus"
+        ) is not None or "gdsfactoryplus" not in str(exc):
             raise
         pytest.skip(
             'playdough needs the gdsfactoryplus extra (pip install "gpdk[gdsfactoryplus]")'
