@@ -8,7 +8,11 @@ standalone PDK.
 
 ## Installation
 
-    pip install gpdk
+    pip install gpdk                      # the PDK; never installs gdsfactoryplus
+    pip install "gpdk[gdsfactoryplus]"    # opt-in: GDSFactory+ integration (proprietary SDK, Python 3.12 wheels)
+
+For contributors, `uv sync` (or `make install`) installs the dev group, which pulls the
+`gdsfactoryplus` extra for the GF+ CI tooling (`gfp`).
 
 ## Usage
 
