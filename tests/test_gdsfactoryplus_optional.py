@@ -14,7 +14,7 @@ def _names(reqs):
 
 
 def test_pyproject_shape():
-    """The extra exists, nothing else carries gdsfactoryplus, dev self-references it."""
+    """The extra exists and is the only place gdsfactoryplus appears (no dependency group)."""
     project = PYPROJECT["project"]
     extras = project["optional-dependencies"]
     assert extras["gdsfactoryplus"] == ["gdsfactoryplus"]
@@ -22,7 +22,9 @@ def test_pyproject_shape():
     for name, reqs in extras.items():
         if name != "gdsfactoryplus":
             assert not _names(reqs), name
-    assert "gpdk[gdsfactoryplus]" in PYPROJECT["dependency-groups"]["dev"]
+    for group, reqs in PYPROJECT["dependency-groups"].items():
+        assert not _names(reqs), group
+        assert not any("gdsfactoryplus" in r for r in reqs), group
 
 
 def test_other_extras_exclude_gdsfactoryplus():
@@ -38,6 +40,21 @@ def test_other_extras_exclude_gdsfactoryplus():
             "--no-hashes",
             "--no-emit-project",
         ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    bad = [
+        line for line in out.splitlines() if line.startswith(("gdsfactoryplus", "gsim"))
+    ]
+    assert not bad, bad
+
+
+def test_default_closure_excludes_gdsfactoryplus():
+    """Default groups (incl. dev), no extras: no gdsfactoryplus or gsim."""
+    out = subprocess.run(
+        ["uv", "export", "--no-hashes", "--no-emit-project"],
         cwd=ROOT,
         capture_output=True,
         text=True,

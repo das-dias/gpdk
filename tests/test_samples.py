@@ -43,7 +43,13 @@ def test_sample_schematic_builds(path: pathlib.Path) -> None:
     A blank canvas (no instances) legitimately builds to an empty component, so
     the geometry assertion only applies to schematics that place something.
     """
-    component = gf.read.from_yaml(str(path))
+    try:
+        component = gf.read.from_yaml(str(path))
+    except ImportError as exc:
+        # playdough validates its licence through the opt-in gdsfactoryplus extra.
+        if "gdsfactoryplus" not in str(exc):
+            raise
+        pytest.skip(f"needs the gdsfactoryplus extra: {exc}")
     if _declares_instances(path):
         assert component.insts or component.get_polygons(), (
             f"{path.name} built no nested references or polygons"
