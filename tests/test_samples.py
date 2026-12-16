@@ -8,6 +8,7 @@ requires non-empty geometry so an empty schematic cannot pass.
 
 from __future__ import annotations
 
+import importlib.util
 import pathlib
 
 import gdsfactory as gf
@@ -45,11 +46,14 @@ def test_sample_schematic_builds(path: pathlib.Path) -> None:
     """
     try:
         component = gf.read.from_yaml(str(path))
-    except ImportError as exc:
+    except ImportError:
         # playdough validates its licence through the opt-in gdsfactoryplus extra.
-        if "gdsfactoryplus" not in str(exc):
+        # An installed-but-broken gdsfactoryplus must still fail the test.
+        if importlib.util.find_spec("gdsfactoryplus") is not None:
             raise
-        pytest.skip(f"needs the gdsfactoryplus extra: {exc}")
+        pytest.skip(
+            'playdough needs the gdsfactoryplus extra (pip install "gpdk[gdsfactoryplus]")'
+        )
     if _declares_instances(path):
         assert component.insts or component.get_polygons(), (
             f"{path.name} built no nested references or polygons"
